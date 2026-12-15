@@ -345,7 +345,8 @@ EOF
   install -m 0640 -o root -g mxnode "$scratch/config.json" "$config_file"
   install -m 0755 "$scratch/service" "$unit_file"
   rc-update add "$new" default
-  rc-service "$new" start
+  # Do not let supervise-daemon inherit the installer lock.
+  rc-service "$new" start 9>&-
   sleep 2
   rc-service "$new" status
   echo "节点服务已启动。可运行 tail -f /var/log/$new.log 检查面板连接。"

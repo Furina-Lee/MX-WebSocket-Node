@@ -57,7 +57,7 @@ case "$(uname -m)" in
 esac
 
 manage() {
-    if (( alpine )); then rc-service "$service" "$1"; else systemctl "$1" "$service"; fi
+    if (( alpine )); then rc-service "$service" "$1" 9>&-; else systemctl "$1" "$service"; fi
 }
 
 active() {
