@@ -67,9 +67,9 @@ active() {
 main_pid() {
     if (( ! alpine )); then systemctl show -p MainPID --value "$service"; return; fi
     # Check the worker itself, since supervise-daemon survives worker crashes.
-    python3 - "$app/mx_node.py" "$config" <<'PY'
+    python3 - "$app" "$config" <<'PY'
 import os, pathlib, sys
-args = [os.fsencode(arg) for arg in sys.argv[1:]]
+args = [os.fsencode(sys.argv[1] + '/mx_node.py'), os.fsencode(sys.argv[2])]
 for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
     try:
         if path.read_bytes().split(b"\0")[1:3] == args:

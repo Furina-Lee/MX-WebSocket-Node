@@ -324,6 +324,9 @@ done
 chmod -R go+rX -- "$install_dir/.venv"
 if (( alpine )); then
   install -d -m 0700 -o mxnode -g mxnode "/var/lib/$state_name"
+  touch "/var/log/$new.log"
+  chown mxnode:mxnode "/var/log/$new.log"
+  chmod 0600 "/var/log/$new.log"
   cat > "$scratch/service" <<EOF
 #!/sbin/openrc-run
 description="MX WebSocket node"
