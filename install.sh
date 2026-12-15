@@ -352,6 +352,18 @@ EOF
   rc-service "$new" start 9>&-
   sleep 2
   rc-service "$new" status
+  python3 - "$install_dir" "$config_file" <<'PY'
+import os, pathlib, sys
+args = [os.fsencode(sys.argv[1] + '/mx_node.py'), os.fsencode(sys.argv[2])]
+for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        if path.read_bytes().split(b"\0")[1:3] == args:
+            break
+    except OSError:
+        pass
+else:
+    sys.exit("MX 进程未能启动，请检查 /var/log/mx-websocket-node*.log。")
+PY
   echo "节点服务已启动。可运行 tail -f /var/log/$new.log 检查面板连接。"
   exit 0
 fi
