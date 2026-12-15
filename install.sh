@@ -39,7 +39,17 @@ while (( $# )); do
 done
 
 [[ $EUID == 0 && $(uname -s) == Linux ]] || fail '请在 Linux 节点上以 root 安装。'
-for command in python3 systemctl install getent useradd mktemp flock; do
+alpine=0
+commands=(systemctl getent useradd)
+if [[ -f /etc/alpine-release ]]; then
+  alpine=1
+  (( ! migrate )) || fail '旧 systemd 节点迁移不适用于 OpenRC。'
+  [[ -d /run/openrc ]] || fail '需要已启动 OpenRC 的 Alpine Linux 主机。'
+  apk add --no-cache bash ca-certificates curl python3 py3-pip coreutils flock
+  commands=(rc-service rc-update supervise-daemon adduser)
+  mkdir -p /run/lock
+fi
+for command in python3 install mktemp flock "${commands[@]}"; do
   command -v "$command" >/dev/null || fail "缺少命令：$command"
 done
 [[ $version =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail '无效的版本或 Git ref。'
@@ -56,28 +66,41 @@ if [[ -n $instance ]]; then
   new="mx-websocket-node@$instance.service"
 fi
 unit_file="/etc/systemd/system/$new"
-# Serialize installs because they share the system user and systemd reload.
+if (( alpine )); then
+  new=$state_name
+  unit_file="/etc/init.d/$new"
+fi
+# All instances share the service account.
 exec 9>/run/lock/mx-websocket-node-install.lock
 flock -w 180 9 || fail '另一项节点安装仍在运行，请等待它完成。'
 if [[ -e $config_file || -L $config_file ]]; then
   fail "配置 $config_file 已存在；请使用不同的实例名称。"
 fi
-load_state=$(systemctl show -p LoadState --value "$new") ||
-  fail "无法查询 systemd 单元 $new。"
-if [[ -e $unit_file || -L $unit_file || $load_state != not-found ]]; then
-  fail "systemd 单元 $new 已存在；请选择其他实例名称。"
-fi
-legacy=xboard-node.service
-if (( migrate )); then
-  [[ $mode == machine ]] || fail '旧服务迁移仅支持面板的机器安装命令。'
-  systemctl is-active --quiet "$legacy" || fail '未找到正在运行的 xboard-node.service。'
-fi
-for service in "$legacy" proxy-node.service; do
-  if [[ -n $instance ]] || { (( migrate )) && [[ $service == "$legacy" ]]; }; then continue; fi
-  if systemctl is-active --quiet "$service"; then
-    fail "$service 仍在运行。请先确认迁移窗口并停用旧服务，再重试。"
+if (( alpine )); then
+  [[ ! -e $unit_file && ! -L $unit_file ]] || fail "OpenRC 服务 $new 已存在。"
+  if [[ -z $instance ]]; then
+    for service in xboard-node proxy-node; do
+      if rc-service "$service" status >/dev/null 2>&1; then fail "$service 仍在运行。"; fi
+    done
   fi
-done
+else
+  load_state=$(systemctl show -p LoadState --value "$new") ||
+    fail "无法查询 systemd 单元 $new。"
+  if [[ -e $unit_file || -L $unit_file || $load_state != not-found ]]; then
+    fail "systemd 单元 $new 已存在；请选择其他实例名称。"
+  fi
+  legacy=xboard-node.service
+  if (( migrate )); then
+    [[ $mode == machine ]] || fail '旧服务迁移仅支持面板的机器安装命令。'
+    systemctl is-active --quiet "$legacy" || fail '未找到正在运行的 xboard-node.service。'
+  fi
+  for service in "$legacy" proxy-node.service; do
+    if [[ -n $instance ]] || { (( migrate )) && [[ $service == "$legacy" ]]; }; then continue; fi
+    if systemctl is-active --quiet "$service"; then
+      fail "$service 仍在运行。请先确认迁移窗口并停用旧服务，再重试。"
+    fi
+  done
+fi
 
 case "$mode" in
   machine)
@@ -97,6 +120,7 @@ esac
 [[ -n ${api_key//[[:space:]]/} ]] || fail '通信密钥不能为空。'
 
 scratch=$(mktemp -d)
+openrc_install=0
 cutover=0
 legacy_enabled=0
 cleanup() {
@@ -104,6 +128,11 @@ cleanup() {
   trap - EXIT
   set +e
   unset api_key
+  if (( status != 0 && openrc_install )); then
+    rc-service "$new" stop
+    rc-update del "$new" default
+    rm -f -- "$unit_file" "$config_file"
+  fi
   if (( status != 0 && cutover )); then
     echo '迁移失败，正在恢复旧 Xboard-Node 服务。' >&2
     systemctl disable --now "$new" >/dev/null 2>&1
@@ -124,7 +153,8 @@ source_dir=
 if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} && $version == dev ]]; then
   source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
-files=(mx_node.py machine.py config.example.json requirements.txt node_config.defaults.json mx-websocket-node.service)
+files=(mx_node.py machine.py config.example.json requirements.txt node_config.defaults.json)
+if (( ! alpine )); then files+=(mx-websocket-node.service); fi
 if [[ "$mode" == machine ]]; then
   command -v curl >/dev/null || fail "机器模式需要 curl。"
 fi
@@ -252,18 +282,25 @@ if (expected is None or len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
     sys.exit("proxy-node 文件无效，或架构与本机不匹配。")
 PY
 
-# Debian and Ubuntu package ensurepip separately from the Python interpreter.
-if ! python3 -c "import ensurepip" >/dev/null 2>&1; then
-  if command -v apt-get >/dev/null && [[ /usr/bin/python3 -ef $(command -v python3) ]]; then
-    echo "正在安装 Python 虚拟环境依赖（python3-venv）..."
-    apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv
+if (( alpine )); then
+  if ! id mxnode >/dev/null 2>&1; then
+    grep -q '^mxnode:' /etc/group || addgroup -S mxnode
+    adduser -S -D -H -s /sbin/nologin -G mxnode mxnode
   fi
-  python3 -c "import ensurepip" >/dev/null 2>&1 ||
-    fail "当前 Python 缺少 ensurepip。请安装与 python3 对应的 venv 软件包，再运行安装命令。"
-fi
+else
+  # Debian and Ubuntu package ensurepip separately from the Python interpreter.
+  if ! python3 -c "import ensurepip" >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null && [[ /usr/bin/python3 -ef $(command -v python3) ]]; then
+      echo "正在安装 Python 虚拟环境依赖（python3-venv）..."
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv
+    fi
+    python3 -c "import ensurepip" >/dev/null 2>&1 ||
+      fail "当前 Python 缺少 ensurepip。请安装与 python3 对应的 venv 软件包，再运行安装命令。"
+  fi
 
-getent passwd mxnode >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mxnode
+  getent passwd mxnode >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mxnode
+fi
 install -d -m 0755 "$install_dir"
 install -d -m 0750 -o root -g mxnode "$config_dir"
 install -m 0755 -- "$binary" "$install_dir/proxy-node"
@@ -273,12 +310,47 @@ done
 (
   # The environment contains code and dependencies, and the service runs as mxnode.
   umask 022
+  if (( alpine )); then
+    python3 -m venv --without-pip "$install_dir/.venv"
+    python3 -m pip --python "$install_dir/.venv" install -r "$install_dir/requirements.txt"
+    "$install_dir/.venv/bin/python" -c 'import aiohttp'
+    exit 0
+  fi
   python3 -m venv "$install_dir/.venv" ||
     fail "无法创建 Python 虚拟环境。请确认此 Python 的 venv 和 ensurepip 可用后重新运行。"
   "$install_dir/.venv/bin/pip" install -r "$install_dir/requirements.txt"
 )
 # Repair directories left by an earlier installation using a restrictive umask.
 chmod -R go+rX -- "$install_dir/.venv"
+if (( alpine )); then
+  install -d -m 0700 -o mxnode -g mxnode "/var/lib/$state_name"
+  cat > "$scratch/service" <<EOF
+#!/sbin/openrc-run
+description="MX WebSocket node"
+supervisor=supervise-daemon
+command="$install_dir/.venv/bin/python"
+command_args="$install_dir/mx_node.py $config_file"
+command_user="mxnode:mxnode"
+directory="$install_dir"
+respawn_delay=5
+respawn_max=0
+output_log="/var/log/$new.log"
+error_log="/var/log/$new.log"
+depend() {
+    need net
+    after firewall
+}
+EOF
+  openrc_install=1
+  install -m 0640 -o root -g mxnode "$scratch/config.json" "$config_file"
+  install -m 0755 "$scratch/service" "$unit_file"
+  rc-update add "$new" default
+  rc-service "$new" start
+  sleep 2
+  rc-service "$new" status
+  echo "节点服务已启动。可运行 tail -f /var/log/$new.log 检查面板连接。"
+  exit 0
+fi
 if (( migrate )); then
   command -v journalctl >/dev/null || fail '迁移验证需要 journalctl。'
   systemctl is-enabled --quiet "$legacy" && legacy_enabled=1

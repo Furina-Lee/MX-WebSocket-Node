@@ -10,14 +10,26 @@
 | [B. 手动安装独立单节点](#b-手动安装独立单节点) | 节点独立部署，或单独测试 MX | 节点 ID 和面板服务端通信密钥 `api_key` |
 | [C. 旧版 Docker Compose](#c-旧版-docker-compose) | 继续维护既有的旧版 Xboard-Node 容器 | 见旧版 Compose 文档 |
 
-A、B 使用同一个安装脚本。单个面板在一台机器上管理多个节点时，使用 A。同一台机器连接不同面板时，为每个面板选择不同的 [节点实例名称](#同机连接多个面板)，各实例使用独立的 systemd 服务和配置。
+A、B 使用同一个安装脚本。单个面板在一台机器上管理多个节点时，使用 A。同一台机器连接不同面板时，为每个面板选择不同的 [节点实例名称](#同机连接多个面板)，各实例使用独立的服务和配置。
 
 ## 安装前检查
 
 - **面板**使用已集成流量回执支持的 [Furina-Lee/Xboard 镜像](https://github.com/Furina-Lee/Xboard#docker-镜像)，确认已执行 `node_traffic_reports` 数据库迁移。WebSocket 为可选实时通道。启用时，反代应支持 `/ws` 升级；只用 HTTPS 时，节点也能同步配置并上报流量，无需对公网开放 `8076`。自编译旧版面板时，可先检查并应用 [面板补丁](xboard-panel.patch)，再重建面板并重启 WebSocket worker。补丁基于 Xboard 提交 `64b5e15`。
-- **节点机**需要 Linux、systemd、Python 3.10+、`venv` 和 curl。安装时需要 root，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。Debian/Ubuntu 使用系统 Python 且缺少 `ensurepip` 时，脚本会通过 apt 安装 `python3-venv`；其他环境请预先安装对应的 venv 依赖。
+- **节点机**使用 Alpine Linux + OpenRC 或 systemd 发行版。systemd 系统需要 Python 3.10+、`venv` 和 curl。安装时需要 root，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。Debian/Ubuntu 使用系统 Python 且缺少 `ensurepip` 时，脚本会通过 apt 安装 `python3-venv`；其他环境请预先安装对应的 venv 依赖。
 - **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。这些位置都没有内核时，安装器从 [mx-node-20261208 Release](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261208) 下载对应架构的内核并校验 SHA-256。所有来源都会检查 ELF 架构。`uname -m` 输出 `x86_64` 时使用 amd64，输出 `aarch64` 时使用 arm64。
 - **迁移**先备份旧配置，确认绑定端口及维护窗口。若旧 `xboard-node.service` 或 `proxy-node.service` 仍在运行，安装器会退出。停用旧服务会影响它管理的节点。已有本服务配置时，安装器会退出并保留配置。
+
+## Alpine Linux（OpenRC）
+
+适用于已启动 OpenRC 的 amd64 / arm64 主机。使用当前 Xboard 生成的命令，直接在 root 的 ash 中执行即可。普通用户需有 sudo 或 doas 权限。手动安装时先执行 `apk add --no-cache bash curl ca-certificates git`，再以 root 运行 B 中的命令，省略 sudo。安装器使用 apk 补齐依赖，使用独立 Python 虚拟环境，以 mxnode 账号运行并加入 default 运行级别。
+
+```sh
+rc-service mx-websocket-node status
+rc-service mx-websocket-node restart
+tail -f /var/log/mx-websocket-node.log
+```
+
+命名实例如 `--instance hk` 使用 `mx-websocket-node-hk` 作为服务名和日志文件名的前缀。升级时以 root 执行下方升级命令并省略 sudo。旧 systemd 服务迁移选项不适用于 OpenRC。未运行 OpenRC 的精简容器不适用。
 
 ## A. 服务器管理一键安装
 
@@ -29,7 +41,7 @@ A、B 使用同一个安装脚本。单个面板在一台机器上管理多个�
    ```
 
 3. 在「服务器管理」打开目标机器的详情并复制安装命令。在节点机运行。全新机器会自动下载 MX 内核。命令会包含 `--mode machine`、`--panel`、`--token` 和 `--machine-id`，因此无需另行输入节点 ID 或服务端通信密钥。
-4. 安装器会先验证机器凭据，再安装并启动 `mx-websocket-node.service`。运行中自动发现该机器下启用的节点，并在 WebSocket 可用时复用一条连接。WebSocket 不可用时，节点会改走面板 HTTPS。
+4. 安装器会先验证机器凭据，再安装并启动节点服务。运行中自动发现该机器下启用的节点，并在 WebSocket 可用时复用一条连接。WebSocket 不可用时，节点会改走面板 HTTPS。
 
 复制的安装命令含机器 Token。请只在自己的节点机执行，分享日志或截图前遮住 Token。
 

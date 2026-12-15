@@ -22,7 +22,14 @@ done
 [[ $EUID == 0 && $(uname -s) == Linux ]] || fail '请在 Linux 节点机上以 root 执行。'
 [[ -z $instance || $instance =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || fail '实例名称无效。'
 [[ -z $version || $version =~ ^mx-node-[0-9]{8}([.-][0-9]+)?$ ]] || fail '无效的 MX 节点发行标签。'
-for command in curl python3 systemctl flock sha256sum; do
+alpine=0
+manager=systemctl
+if [[ -f /etc/alpine-release ]]; then
+    alpine=1
+    manager=rc-service
+    mkdir -p /run/lock /var/backups
+fi
+for command in curl python3 "$manager" flock sha256sum; do
     command -v "$command" >/dev/null || fail "缺少命令：$command"
 done
 
@@ -34,15 +41,43 @@ if [[ -n $instance ]]; then
     config="/etc/mx-websocket-node/$instance.json"
     service="mx-websocket-node@$instance.service"
 fi
+if (( alpine )); then service="mx-websocket-node${instance:+-$instance}"; fi
 exec 9>/run/lock/mx-websocket-node-install.lock
 flock -w 180 9 || fail '另一项节点安装或升级正在运行。'
 [[ -f $config && -x $app/.venv/bin/python ]] || fail "未找到 $service 的配置或 Python 环境。"
-[[ $(systemctl show -p LoadState --value "$service") == loaded ]] || fail "未找到 systemd 单元 $service。"
+if (( alpine )); then
+    [[ -x /etc/init.d/$service ]] || fail "未找到 OpenRC 服务 $service。"
+else
+    [[ $(systemctl show -p LoadState --value "$service") == loaded ]] || fail "未找到 systemd 单元 $service。"
+fi
 case "$(uname -m)" in
     x86_64) arch=amd64 ;;
     aarch64) arch=arm64 ;;
     *) fail '仅支持 Linux amd64 和 arm64。' ;;
 esac
+
+manage() {
+    if (( alpine )); then rc-service "$service" "$1"; else systemctl "$1" "$service"; fi
+}
+
+active() {
+    if (( alpine )); then manage status >/dev/null; else systemctl is-active --quiet "$service"; fi
+}
+
+main_pid() {
+    if (( ! alpine )); then systemctl show -p MainPID --value "$service"; return; fi
+    # Check the worker itself, since supervise-daemon survives worker crashes.
+    python3 - "$app/mx_node.py" "$config" <<'PY'
+import os, pathlib, sys
+args = [os.fsencode(arg) for arg in sys.argv[1:]]
+for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        if path.read_bytes().split(b"\0")[1:3] == args:
+            print(path.parent.name)
+    except OSError:
+        pass
+PY
+}
 
 download() {
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 90 -- "$1"
@@ -92,9 +127,9 @@ cleanup() {
             mv -- "$backup/.venv" "$app/.venv" || failed=1
         fi
         if (( was_active )); then
-            systemctl restart "$service" && systemctl is-active --quiet "$service" || failed=1
+            manage restart && active || failed=1
         else
-            systemctl stop "$service" || failed=1
+            manage stop || failed=1
         fi
         (( failed == 0 )) || echo "自动恢复未完成，请检查备份目录 $backup。" >&2
     fi
@@ -129,12 +164,17 @@ if ! cmp -s "$backup/requirements.txt" "$stage/requirements.txt"; then
     chmod 0755 "$new_env"
     (
         umask 022
-        "$app/.venv/bin/python" -m venv "$new_env"
-        "$new_env/bin/python" -m pip install -r "$stage/requirements.txt"
+        if (( alpine )); then
+            python3 -m venv --without-pip "$new_env"
+            python3 -m pip --python "$new_env" install -r "$stage/requirements.txt"
+        else
+            "$app/.venv/bin/python" -m venv "$new_env"
+            "$new_env/bin/python" -m pip install -r "$stage/requirements.txt"
+        fi
     )
 fi
 
-systemctl is-active --quiet "$service" && was_active=1
+active && was_active=1
 switching=1
 if [[ -n $new_env ]]; then
     mv -- "$app/.venv" "$backup/.venv"
@@ -143,10 +183,11 @@ fi
 for file in "${files[@]}"; do
     mv -f -- "$stage/$file" "$app/$file"
 done
-systemctl restart "$service"
-pid=$(systemctl show -p MainPID --value "$service")
+manage restart
+if (( alpine )); then sleep 1; fi
+pid=$(main_pid)
 sleep 5
-[[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(systemctl show -p MainPID --value "$service")" ]] &&
-    systemctl is-active --quiet "$service" || fail "$service 未能稳定启动。"
+[[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(main_pid)" ]] &&
+    active || fail "$service 未能稳定启动。"
 switching=0
 printf '已更新 %s 到 %s。备份目录：%s\n' "$service" "$version" "$backup"
