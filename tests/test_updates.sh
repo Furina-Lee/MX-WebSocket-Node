@@ -50,9 +50,23 @@ for url do :; done
 echo "$url" >> "$fixture/requests"
 case "$url" in
     */releases\?per_page=100) cat "$fixture/releases" ;;
+    */git/trees/*)
+        python3 - "$fixture" <<'PY'
+import hashlib, json, pathlib, sys
+entries = []
+for name in ("mx_node.py", "machine.py", "requirements.txt"):
+    data = pathlib.Path(name).read_bytes()
+    if name == "mx_node.py" and (pathlib.Path(sys.argv[1]) / "fail").exists():
+        data = b"raise SystemExit(2)\n"
+    digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    entries.append(dict(path=name, type="blob", sha=digest))
+print(json.dumps({"tree": entries}))
+PY
+        ;;
     */SHA256SUMS) echo "$(cat "$fixture/digest")  mx-proxy-node-linux-amd64" ;;
     */mx-proxy-node-linux-amd64) cat "$fixture/kernel" ;;
-    */machine.py|*/requirements.txt) cat "${url##*/}" ;;
+    */machine.py|*/requirements.txt) cat "${url##*/}"
+        if test -e "$fixture/wrong_source"; then echo '# unexpected change'; fi ;;
     */mx_node.py)
         if test -e "$fixture/fail"; then echo 'raise SystemExit(2)'; else cat mx_node.py; fi ;;
     *) exit 1 ;;
@@ -81,7 +95,26 @@ before=$(pid)
 test -n "$before" && test "$before" != 0
 run --status
 releases "$date"
-run --auto
+if [[ -f /etc/alpine-release ]]; then
+    python3 - "$app" <<'PY'
+import pathlib, sys
+for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        if p.read_bytes().split(b"\0")[1:3] == [(sys.argv[1] + "/upgrade.sh").encode(), b"--watch"]:
+            break
+    except OSError:
+        pass
+else:
+    sys.exit("OpenRC scheduler is not running")
+PY
+    run --auto
+else
+    # Exercise the actual timer's service against the same local release fixture.
+    mkdir -p "/run/systemd/system/$unit.service.d"
+    printf '[Service]\nEnvironment="PATH=%s" "fixture=%s"\n' "$PATH" "$fixture" > "/run/systemd/system/$unit.service.d/test.conf"
+    systemctl daemon-reload
+    systemctl start "$unit.service"
+fi
 test "$(pid)" = "$before"
 test "$(wc -l < "$fixture/requests")" -eq 1
 
@@ -99,6 +132,11 @@ if run --auto; then exit 1; fi
 cmp "$fixture/original" "$app/.mx-release"
 test "$(pid)" = "$before"
 cp "$app/proxy-node" "$fixture/kernel"
+touch "$fixture/wrong_source"
+if run --auto; then exit 1; fi
+cmp "$fixture/original" "$app/.mx-release"
+test "$(pid)" = "$before"
+mv "$fixture/wrong_source" "$fixture/rejected"
 run --auto
 test "$(cut -d' ' -f1 "$app/.mx-release")" = "$initial.10"
 after=$(pid)

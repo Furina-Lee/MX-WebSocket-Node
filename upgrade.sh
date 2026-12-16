@@ -339,6 +339,22 @@ download "$assets/SHA256SUMS" > "$stage/SHA256SUMS"
     if [[ -n $expected ]]; then
         printf '%s  proxy-node\n' "$expected" | sha256sum -c -
     fi
+    # SHA256SUMS covers the kernel only. Before using the release's pip input
+    # or Python files, also verify them against the Git tree for this tag.
+    if [[ -n $expected ]]; then
+        download "https://api.github.com/repos/$repo/git/trees/$version" > tree.json
+        python3 - <<'PY'
+import hashlib, json, pathlib
+with open("tree.json", encoding="utf8") as f:
+    tree = json.load(f)
+blobs = {b["path"]: b["sha"] for b in tree["tree"] if b["type"] == "blob"}
+for name in ("mx_node.py", "machine.py", "requirements.txt"):
+    data = pathlib.Path(name).read_bytes()
+    blob = f"blob {len(data)}\0".encode() + data
+    if not data or blobs.get(name) != hashlib.sha1(blob).hexdigest():
+        raise SystemExit(f"发行标签文件校验失败：{name}")
+PY
+    fi
     "$app/.venv/bin/python" -m py_compile mx_node.py machine.py
 )
 chmod 0644 -- "$stage/mx_node.py" "$stage/machine.py" "$stage/requirements.txt"
