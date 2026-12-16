@@ -98,18 +98,52 @@ sudo systemctl start xboard-node
 
 如果旧服务迁移前设为开机启动，回滚后再执行 `sudo systemctl enable xboard-node`。保留新版的配置和状态目录，方便再次切换并保留待上报记录。
 
+## 自动更新
+
+从 `dev` 全新安装时，使用安装器下载的官方 Linux 内核默认开启自动更新。原 Xboard「服务器管理」复制的命令可直接使用。如需关闭，在安装命令末尾加 `--no-auto-update`。指定非 dev 版本、使用 `--binary` 或检测到本地内核时不会默认开启。
+
+### 已安装的节点
+
+在节点机以 root 执行一次下面两行，无需重装或重新填写机器 Token。非 root 用户可以在第二行的 bash 前加 sudo。命名实例在末尾加 `--instance airport-a`，每个实例分别启用。
+
+```sh
+upgrade=$(curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/Furina-Lee/MX-WebSocket-Node/refs/heads/dev/upgrade.sh) &&
+bash -c "$upgrade" -- --enable-auto
+```
+
+启用操作仅写入本机更新脚本和定时任务。首次检查在启动任务后约 5–20 分钟，之后约每 6 小时检查一次。旧安装通过 GitHub 正式版的内核 SHA-256 识别版本。无法识别时停止并保留原文件，待管理员确认版本。
+
+### 管理任务
+
+默认实例以 root 执行以下命令。命名实例把路径改成 `/opt/mx-websocket-node/airport-a/upgrade.sh`，同时在末尾加 `--instance airport-a`。
+
+```sh
+# 查看本地版本和定时任务状态
+bash /opt/mx-websocket-node/upgrade.sh --status
+# 只查询最新正式版
+bash /opt/mx-websocket-node/upgrade.sh --check
+# 关闭或重新启用
+bash /opt/mx-websocket-node/upgrade.sh --disable-auto
+bash /opt/mx-websocket-node/upgrade.sh --enable-auto
+```
+
+- systemd 使用 `mx-node-update.timer`，日志用 `journalctl -u mx-node-update.service -n 50` 查看。Alpine 使用独立的 OpenRC 服务 `mx-node-update`，日志位于 `/var/log/mx-node-update.log`。命名实例的任务名为 `mx-node-update-airport-a`。
+- 只跟踪本仓库发布的正式 `mx-node-YYYYMMDD` 和数字修订版。忽略草稿、预发布、文件不全的版本和普通分支提交。版本相同或更旧时不重启，已停用的节点保持停止。默认安装和升级使用各实例程序目录内的 `.mx-release` 记录版本及内核哈希。
+- 发现新版后，先校验内核、发行标签中的 Python 文件和依赖清单，再备份并重启。启动检查失败时尝试恢复旧版并暂停该版本的自动重试。网络故障或文件校验失败时不切换，下次定时检查会重试。升级会短暂中断该实例的连接。备份保存在 `/var/backups/mx-node-update.*`，请按需清理。
+- 自动更新不执行远端分支的升级脚本。再次运行上面的启用命令可刷新本地更新器。需要长期固定版本时先关闭自动更新，再手动指定版本。
+
 ## 更新已安装的新版节点
 
-在已安装 MX-WebSocket-Node 的 Linux 节点机运行。脚本会自动选择最新的正式发行版，按系统架构下载内核，核验 SHA-256，备份现有程序，再重启指定实例。如果依赖清单有变化，脚本会先准备新版 Python 环境。启动检查失败时会尝试恢复备份。现有配置、机器凭据和状态目录会保留。
+在已安装 MX-WebSocket-Node 的 Linux 节点机运行。脚本会检查最新的正式发行版，已是同版或更新版本则直接退出，按系统架构下载内核，核验 SHA-256，备份现有程序，再重启指定实例。如果依赖清单有变化，脚本会先准备新版 Python 环境。启动检查失败时会尝试恢复备份。现有配置、机器凭据和状态目录会保留。
 
 ```bash
 upgrade=$(curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/Furina-Lee/MX-WebSocket-Node/dev/upgrade.sh) &&
 sudo bash -c "$upgrade" --
 ```
 
-命名实例在最后一行追加 `--instance airport-a`。需要固定版本时追加 `--version mx-node-20261208`，也可同时使用两个参数。升级会短暂断开该实例的连接。
+命名实例在最后一行追加 `--instance airport-a`。需要手动重装或回退到指定版本时追加 `--version mx-node-20261208`，也可同时使用两个参数。升级会短暂断开该实例的连接。
 
-自动更新识别形如 `mx-node-YYYYMMDD` 或 `mx-node-YYYYMMDD.1` 的正式 GitHub Release。每个发行版需包含适配器源码、`requirements.txt`、两个 Linux 内核与 `SHA256SUMS`。升级后可在 Xboard「服务器管理」查看负载，并用 `journalctl -u mx-websocket-node.service -n 50` 查看日志。命名实例请使用完整的 systemd 服务名。
+自动更新识别形如 `mx-node-YYYYMMDD` 或 `mx-node-YYYYMMDD.1` 的正式 GitHub Release。每个发行版需在对应 Git 标签包含 `mx_node.py`、`machine.py`、`requirements.txt`，在 Release 上传有 GitHub SHA-256 摘要的 Linux amd64、arm64 内核与 `SHA256SUMS`。升级后可在 Xboard「服务器管理」查看负载，并用 `journalctl -u mx-websocket-node.service -n 50` 查看日志。命名实例请使用完整的 systemd 服务名。
 
 ## 协议与传输切换
 

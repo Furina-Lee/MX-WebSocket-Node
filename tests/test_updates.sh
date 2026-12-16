@@ -41,6 +41,7 @@ run() { bash "$app/upgrade.sh" "${args[@]}" "$@"; }
 export fixture
 fixture=$(mktemp -d)
 export PATH="$fixture:$PATH"
+cp mx_node.py machine.py requirements.txt "$fixture/"
 cp "$app/proxy-node" "$fixture/kernel"
 sha256sum "$fixture/kernel" | cut -d' ' -f1 > "$fixture/digest"
 cat > "$fixture/curl" <<'EOF'
@@ -55,7 +56,7 @@ case "$url" in
 import hashlib, json, pathlib, sys
 entries = []
 for name in ("mx_node.py", "machine.py", "requirements.txt"):
-    data = pathlib.Path(name).read_bytes()
+    data = (pathlib.Path(sys.argv[1]) / name).read_bytes()
     if name == "mx_node.py" and (pathlib.Path(sys.argv[1]) / "fail").exists():
         data = b"raise SystemExit(2)\n"
     digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
@@ -65,10 +66,10 @@ PY
         ;;
     */SHA256SUMS) echo "$(cat "$fixture/digest")  mx-proxy-node-linux-amd64" ;;
     */mx-proxy-node-linux-amd64) cat "$fixture/kernel" ;;
-    */machine.py|*/requirements.txt) cat "${url##*/}"
+    */machine.py|*/requirements.txt) cat "$fixture/${url##*/}"
         if test -e "$fixture/wrong_source"; then echo '# unexpected change'; fi ;;
     */mx_node.py)
-        if test -e "$fixture/fail"; then echo 'raise SystemExit(2)'; else cat mx_node.py; fi ;;
+        if test -e "$fixture/fail"; then echo 'raise SystemExit(2)'; else cat "$fixture/mx_node.py"; fi ;;
     *) exit 1 ;;
 esac
 EOF
