@@ -10,6 +10,29 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo bash tests/systemd.sh
+      - name: Prepare installed amd64 kernel and TCP compatibility build
+        run: |
+          mkdir smoke
+          cp /opt/mx-websocket-node/proxy-node smoke/candidate
+          curl -fsSL --retry 2 https://github.com/Furina-Lee/MX-WebSocket-Node/releases/download/mx-node-20261208/mx-proxy-node-linux-amd64 > smoke/old
+          echo "f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0  smoke/old" | sha256sum -c -
+          chmod 755 smoke/old
+      - name: Run isolated node startup and live migration tests
+        run: |
+          cp config.example.json node_config.defaults.json mx_node.py requirements.txt tests/core_smoke.py smoke/
+          cd smoke
+          for base in alpine slim; do
+            docker build --build-arg BASE="$base" -t mx-check -f - . <<'DOCKER'
+          ARG BASE
+          FROM python:3.12-${BASE}
+          COPY requirements.txt /tmp/
+          RUN pip install --no-cache-dir -r /tmp/requirements.txt
+          WORKDIR /src
+          DOCKER
+            docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges --read-only \
+              --tmpfs /tmp:rw,exec,nosuid,nodev --user 65534:65534 -v "$PWD:/src:ro" \
+              mx-check python -B core_smoke.py
+          done
   alpine:
     runs-on: ubuntu-latest
     steps:

@@ -26,6 +26,11 @@ rc-service "$service" status
 test -L "/etc/runlevels/default/$service"
 test "$(stat -c %a /var/lib/$service)" = 700
 test "$(stat -c %a /etc/mx-websocket-node/ci.json)" = 640
+# Exercise the actual previous-to-current transition before the update fixtures.
+read -r installed digest < "$app/.mx-release"
 bash upgrade.sh --version mx-node-20261208 --instance ci
+bash upgrade.sh --version "$installed" --instance ci
+printf '%s  %s\n' "$digest" "$app/proxy-node" | sha256sum -c -
+cmp "$app/mx_node.py" mx_node.py
 flock -n /run/lock/mx-websocket-node-install.lock true
 bash tests/test_updates.sh ci

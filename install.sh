@@ -249,12 +249,13 @@ fi
 if [[ -z $binary ]]; then
   command -v curl >/dev/null || fail '自动下载 MX 内核需要 curl，也可以用 --binary 指定本地文件。'
   # Pin the release and digest together so a changed asset cannot be installed.
-  kernel_release=mx-node-20261208
   case "$(uname -m)" in
     x86_64)
+      kernel_release=mx-node-20261216
       kernel_arch=amd64
-      kernel_sha256=f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0 ;;
+      kernel_sha256=06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203 ;;
     aarch64)
+      kernel_release=mx-node-20261208
       kernel_arch=arm64
       kernel_sha256=3f72405e101d9c1b288fdac76771cfdfde72934624a10507e86a4012db65cad6 ;;
     *) fail '自动下载 MX 内核只支持 Linux amd64 和 arm64。' ;;
@@ -405,6 +406,32 @@ install -m 0644 "$scratch/service" "$unit_file"
 install -m 0640 -o root -g mxnode "$scratch/config.json" "$config_file"
 systemctl daemon-reload
 systemctl enable --now "$new"
+# Some MX builds don't log the legacy "Started with" line. In that case,
+# require a live TCP listener owned by this specific node's worker.
+mx_worker_listening() {
+  python3 - "$install_dir/proxy-node" "/var/lib/$state_name/$1-mx/worker.json" <<'PY'
+import os, pathlib, sys
+
+sockets = set()
+for table in (pathlib.Path("/proc/net/tcp"), pathlib.Path("/proc/net/tcp6")):
+    if table.exists():
+        for row in table.read_text().splitlines()[1:]:
+            fields = row.split()
+            if fields[3] == "0A":
+                sockets.add("socket:[" + fields[9] + "]")
+args = [os.fsencode(sys.argv[1]), b"-c", os.fsencode(sys.argv[2])]
+for proc in pathlib.Path("/proc").glob("[0-9]*"):
+    try:
+        if (proc / "cmdline").read_bytes().split(b"\0")[:3] != args:
+            continue
+        for fd in (proc / "fd").iterdir():
+            if os.readlink(fd) in sockets:
+                sys.exit(0)
+    except OSError:
+        continue
+sys.exit(1)
+PY
+}
 if (( migrate )); then
   verified=0
   for (( attempt=0; attempt<30; attempt++ )); do
@@ -415,7 +442,8 @@ if (( migrate )); then
     fi
     verified=1
     while IFS= read -r node; do
-      if ! grep -Eq "[-]$node\] Started with [0-9]+ users" <<< "$startup_log"; then
+      if ! grep -Eq "[-]$node\] Started with [0-9]+ users" <<< "$startup_log" &&
+         ! mx_worker_listening "$node"; then
         verified=0
         break
       fi

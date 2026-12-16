@@ -10,7 +10,9 @@ import re
 import secrets
 import signal
 import sqlite3
+import subprocess
 import sys
+import tempfile
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, TraceConfig, WSMsgType, web
@@ -63,6 +65,7 @@ class Bridge:
         self.local_token = secrets.token_hex(32)
         self.snapshot = None
         self.listener_settings = None
+        self.network = None
         self.restart_worker = asyncio.Event()
         self.changed = asyncio.Event()
         self.closed = False
@@ -93,6 +96,7 @@ class Bridge:
         if self.listener_settings is not None and settings != self.listener_settings:
             self.restart_worker.set()
         self.listener_settings = settings
+        self.network = data.get("network")
 
     def apply_snapshot(self, data):
         if self.valid_config(data):
@@ -331,16 +335,73 @@ async def reject_redirect(session, context, params):
     raise ClientError("panel redirects are disabled")
 
 
+# The 20261216 amd64 build rejects plain MX TCP (exit 23). Scope this
+# compatibility path to exactly that build, including during live switches.
+MX_20261216 = "06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203"
+TCP_SHA256 = "f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0"
+TCP_URL = ("https://github.com/Furina-Lee/MX-WebSocket-Node/releases/download/"
+           "mx-node-20261208/mx-proxy-node-linux-amd64")
+tcp_lock = asyncio.Lock()
+
+
+def matches_kernel(path, digest):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as f:
+        sha = hashlib.sha256()
+        for chunk in iter(lambda: f.read(262144), b""):
+            sha.update(chunk)
+        return sha.hexdigest() == digest
+
+
+def tcp_kernel(directory):
+    # Existing updaters install only the primary kernel. Cache one verified
+    # copy per instance, with no panel credentials in the download process.
+    cached = directory / "proxy-node-20261208"
+    if matches_kernel(cached, TCP_SHA256) and os.access(cached, os.X_OK):
+        return cached
+    LOG.info("Downloading MX TCP compatibility kernel 20261208")
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        candidate = Path(tmp) / "proxy-node"
+        subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                        "--connect-timeout", "10", "--max-time", "45", "--max-filesize", "8388608",
+                        "-o", str(candidate), "--", TCP_URL], check=True, timeout=50)
+        if not matches_kernel(candidate, TCP_SHA256):
+            raise ValueError("MX TCP kernel digest mismatch")
+        candidate.chmod(0o700)
+        candidate.replace(cached)
+    return cached
+
+
 async def run_worker(bridge, executable, config_file, state_dir, env):
+    compatibility = None
     while True:
         bridge.restart_worker.clear()
+        binary = executable
+        if bridge.node_type == "mx" and bridge.network == "tcp":
+            if compatibility is None:
+                compatibility = await asyncio.to_thread(matches_kernel, executable, MX_20261216)
+            if compatibility:
+                directory = state_dir.parent if bridge.options.get("machine_id") else state_dir
+                async with tcp_lock:
+                    binary = await asyncio.to_thread(tcp_kernel, directory)
+                if bridge.restart_worker.is_set():
+                    continue
+                LOG.info("Node %s using MX TCP compatibility kernel 20261208", bridge.node_id)
         worker = await asyncio.create_subprocess_exec(
-            str(executable), "-c", str(config_file), cwd=state_dir, env=env)
+            str(binary), "-c", str(config_file), cwd=state_dir, env=env)
         exited = asyncio.create_task(worker.wait())
         changed = asyncio.create_task(bridge.restart_worker.wait())
         try:
             done, _ = await asyncio.wait((exited, changed), return_when=asyncio.FIRST_COMPLETED)
             if changed not in done:
+                # Without a WebSocket snapshot the first config arrives via
+                # the worker itself. Retry just once for a known TCP mismatch.
+                if (exited.result() == 23 and bridge.node_type == "mx" and bridge.network == "tcp"
+                        and binary == executable and compatibility is None):
+                    compatibility = await asyncio.to_thread(matches_kernel, executable, MX_20261216)
+                    if compatibility:
+                        continue
                 return exited.result()
             LOG.info("Node %s listener configuration changed; restarting proxy-node", bridge.node_id)
         finally:

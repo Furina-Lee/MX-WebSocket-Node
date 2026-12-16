@@ -2,6 +2,12 @@
 
 面向 Xboard 的独立 Linux 节点端。原版 `proxy-node` 接收客户端连接，节点端负责从面板获取配置和上报流量。支持 Linux amd64 和 arm64。其他代理协议应先在测试节点验证面板配置与原版二进制兼容。
 
+## 20261216 内核兼容性
+
+- Linux amd64 已在 Alpine 和 Debian 上验证 MX 的 MC1、MundoRDP、WebSocket 和 XHTTP 启动监听，未覆盖客户端端到端传输与计费。
+- MX 普通 TCP 在这版内核中会以状态码 23 退出。节点端只对该构建的 SHA-256 启用兼容处理，按需从本仓库下载 20261208 的 Linux amd64 内核，校验后以 `proxy-node-20261208` 缓存在实例状态目录。请确保首次可访问 GitHub Releases，且状态目录允许执行文件。切回上述四种传输时自动使用新版内核。同机其他节点不受切换影响。
+- gRPC 和 HTTPUpgrade 在两版内核的 MX 测试配置下均未能启动。OpenBSD amd64 仅提供手动替换文件，Linux 安装器及自动更新器不适用于 OpenBSD。
+
 ## 选择部署方式
 
 | 部署方式 | 适用场景 | 凭据 |
@@ -16,7 +22,7 @@ A、B 使用同一个安装脚本。单个面板在一台机器上管理多个�
 
 - **面板**使用已集成流量回执支持的 [Furina-Lee/Xboard 镜像](https://github.com/Furina-Lee/Xboard#docker-镜像)，确认已执行 `node_traffic_reports` 数据库迁移。WebSocket 为可选实时通道。启用时，反代应支持 `/ws` 升级；只用 HTTPS 时，节点也能同步配置并上报流量，无需对公网开放 `8076`。自编译旧版面板时，可先检查并应用 [面板补丁](xboard-panel.patch)，再重建面板并重启 WebSocket worker。补丁基于 Xboard 提交 `64b5e15`。
 - **节点机**使用 Alpine Linux + OpenRC 或 systemd 发行版。systemd 系统需要 Python 3.10+、`venv` 和 curl。安装时需要 root，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。Debian/Ubuntu 使用系统 Python 且缺少 `ensurepip` 时，脚本会通过 apt 安装 `python3-venv`；其他环境请预先安装对应的 venv 依赖。
-- **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。这些位置都没有内核时，安装器从 [mx-node-20261208 Release](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261208) 下载对应架构的内核并校验 SHA-256。所有来源都会检查 ELF 架构。`uname -m` 输出 `x86_64` 时使用 amd64，输出 `aarch64` 时使用 arm64。
+- **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。找不到本地内核时，安装器根据 `uname -m` 自动下载并校验 SHA-256。`x86_64` 使用 [Linux amd64 20261216](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261216)，`aarch64` 继续使用 [Linux arm64 20261208](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261208)。所有来源都会检查 ELF 架构。
 - **迁移**先备份旧配置，确认绑定端口及维护窗口。若旧 `xboard-node.service` 或 `proxy-node.service` 仍在运行，安装器会退出。停用旧服务会影响它管理的节点。已有本服务配置时，安装器会退出并保留配置。
 
 ## Alpine Linux（OpenRC）
@@ -143,7 +149,7 @@ sudo bash -c "$upgrade" --
 
 命名实例在最后一行追加 `--instance airport-a`。需要手动重装或回退到指定版本时追加 `--version mx-node-20261208`，也可同时使用两个参数。升级会短暂断开该实例的连接。
 
-自动更新识别形如 `mx-node-YYYYMMDD` 或 `mx-node-YYYYMMDD.1` 的正式 GitHub Release。每个发行版需在对应 Git 标签包含 `mx_node.py`、`machine.py`、`requirements.txt`，在 Release 上传有 GitHub SHA-256 摘要的 Linux amd64、arm64 内核与 `SHA256SUMS`。升级后可在 Xboard「服务器管理」查看负载，并用 `journalctl -u mx-websocket-node.service -n 50` 查看日志。命名实例请使用完整的 systemd 服务名。
+自动更新识别形如 `mx-node-YYYYMMDD` 或 `mx-node-YYYYMMDD.1` 的正式 GitHub Release。每个发行版需在对应 Git 标签包含 `mx_node.py`、`machine.py`、`requirements.txt`，并上传 `SHA256SUMS` 和本次更新的 Linux 内核。更新器按架构选择带 GitHub SHA-256 摘要的正式版，跳过缺少本机架构的发行版。升级后可在 Xboard「服务器管理」查看负载，并用 `journalctl -u mx-websocket-node.service -n 50` 查看日志。命名实例请使用完整的 systemd 服务名。
 
 ## 协议与传输切换
 
