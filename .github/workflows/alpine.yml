@@ -1,12 +1,21 @@
-name: Alpine OpenRC
+name: Linux node installers and updates
 on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo bash tests/systemd.sh
   alpine:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: |
           bash -n install.sh
           bash -n upgrade.sh

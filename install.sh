@@ -13,9 +13,11 @@ version=dev
 binary=
 migrate=0
 instance=
+auto_update=1
 while (( $# )); do
   case "$1" in
     --migrate-xboard-node) migrate=1; shift ;;
+    --no-auto-update) auto_update=0; shift ;;
     --mode|--panel|--token|--machine-id|--version|--binary|--instance)
       (( $# >= 2 )) || fail "缺少 $1 的参数。"
       case "$1" in
@@ -23,13 +25,14 @@ while (( $# )); do
         --panel) panel_url=$2 ;;
         --token) api_key=$2 ;;
         --machine-id) machine_id=$2 ;;
-        --version) version=$2 ;;
+        --version) version=$2; [[ $version == dev ]] || auto_update=0 ;;
         --binary) binary=$2 ;;
         --instance) instance=$2; [[ $instance =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || fail "实例名称无效。" ;;
       esac
       shift 2 ;;
     -h|--help)
       echo 'sudo bash install.sh [--binary /path/to/proxy-node]'
+      echo '默认安装自动检查正式版。追加 --no-auto-update 可关闭。固定版本或本地内核默认关闭。'
       echo '迁移旧 systemd 节点：在机器安装命令末尾追加 --migrate-xboard-node'
       echo 'Xboard: --mode machine --panel HTTPS_URL --token MACHINE_TOKEN --machine-id ID [--version REF] [--instance NAME]'
       exit 0 ;;
@@ -154,6 +157,7 @@ if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} && $version == dev ]]; then
   source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
 files=(mx_node.py machine.py config.example.json requirements.txt node_config.defaults.json)
+if [[ $version == dev && -z $binary ]]; then files+=(upgrade.sh); fi
 if (( ! alpine )); then files+=(mx-websocket-node.service); fi
 if [[ "$mode" == machine ]]; then
   command -v curl >/dev/null || fail "机器模式需要 curl。"
@@ -322,6 +326,24 @@ done
 )
 # Repair directories left by an earlier installation using a restrictive umask.
 chmod -R go+rX -- "$install_dir/.venv"
+setup_updates() {
+  # Only managed installs track releases. Never replace a custom kernel or pinned checkout.
+  if [[ -z $kernel_sha256 || $version != dev ]]; then
+    echo '指定版本或本地内核，未启用自动更新。'
+    return
+  fi
+  printf '%s %s\n' "$kernel_release" "$kernel_sha256" > "$install_dir/.mx-release"
+  install -m 0700 "$source_dir/upgrade.sh" "$install_dir/upgrade.sh"
+  if (( ! auto_update )); then echo '自动更新已关闭。'; return; fi
+  local args=()
+  if [[ -n $instance ]]; then args=(--instance "$instance"); fi
+  # The updater takes the same host-wide lock. Installation is now complete.
+  exec 9>&-
+  if ! bash "$install_dir/upgrade.sh" --enable-auto "${args[@]}"; then
+    echo "节点已安装，但自动更新未启用。请检查日志后运行 bash $install_dir/upgrade.sh --enable-auto ${args[*]}" >&2
+  fi
+}
+
 if (( alpine )); then
   install -d -m 0700 -o mxnode -g mxnode "/var/lib/$state_name"
   touch "/var/log/$new.log"
@@ -364,6 +386,8 @@ for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
 else:
     sys.exit("MX 进程未能启动，请检查 /var/log/mx-websocket-node*.log。")
 PY
+  openrc_install=0
+  setup_updates
   echo "节点服务已启动。可运行 tail -f /var/log/$new.log 检查面板连接。"
   exit 0
 fi
@@ -404,4 +428,5 @@ if (( migrate )); then
   cutover=0
   echo '迁移完成。旧 Xboard-Node 的程序、systemd 单元和配置已保留，可用于回滚。'
 fi
+setup_updates
 echo "节点服务已启动。可运行 journalctl -u $new -f 检查面板连接。"

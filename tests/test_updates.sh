@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Disposable runners only. Deliver release fixtures over a local curl stub.
+set -euo pipefail
+instance=${1:-}
+args=()
+app=/opt/mx-websocket-node
+unit=mx-node-update${instance:+-$instance}
+service=mx-websocket-node.service
+if [[ -n $instance ]]; then
+    args=(--instance "$instance")
+    app="$app/$instance"
+    service="mx-websocket-node@$instance.service"
+fi
+if [[ -f /etc/alpine-release ]]; then
+    service=mx-websocket-node${instance:+-$instance}
+    rc-service "$unit" status
+    test -L "/etc/runlevels/default/$unit"
+    pid() {
+        python3 - "$app" <<'PY'
+import pathlib, sys
+target = (sys.argv[1] + "/mx_node.py").encode()
+for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        if p.read_bytes().split(b"\0")[1:2] == [target]:
+            print(p.parent.name)
+    except OSError:
+        pass
+PY
+    }
+    stop() { rc-service "$service" stop; }
+else
+    systemctl is-active "$unit.timer"
+    systemctl is-enabled "$unit.timer"
+    systemd-analyze verify "$unit.timer" "$unit.service"
+    pid() { systemctl show -p MainPID --value "$service"; }
+    stop() { systemctl stop "$service"; }
+fi
+flock -n /run/lock/mx-websocket-node-install.lock true
+test -x "$app/upgrade.sh"
+run() { bash "$app/upgrade.sh" "${args[@]}" "$@"; }
+export fixture
+fixture=$(mktemp -d)
+export PATH="$fixture:$PATH"
+cp "$app/proxy-node" "$fixture/kernel"
+sha256sum "$fixture/kernel" | cut -d' ' -f1 > "$fixture/digest"
+cat > "$fixture/curl" <<'EOF'
+#!/bin/sh
+set -eu
+for url do :; done
+echo "$url" >> "$fixture/requests"
+case "$url" in
+    */releases\?per_page=100) cat "$fixture/releases" ;;
+    */SHA256SUMS) echo "$(cat "$fixture/digest")  mx-proxy-node-linux-amd64" ;;
+    */mx-proxy-node-linux-amd64) cat "$fixture/kernel" ;;
+    */machine.py|*/requirements.txt) cat "${url##*/}" ;;
+    */mx_node.py)
+        if test -e "$fixture/fail"; then echo 'raise SystemExit(2)'; else cat mx_node.py; fi ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$fixture/curl"
+releases() {
+    python3 - "$fixture" "$@" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+digest = "sha256:" + (path / "digest").read_text().strip()
+assets = [{"name":"mx-proxy-node-linux-amd64", "digest":digest, "state":"uploaded"},
+          {"name":"SHA256SUMS", "state":"uploaded"}]
+rows = [{"tag_name": "mx-node-" + v, "draft":False, "prerelease":False, "assets":assets}
+        for v in sys.argv[2:]]
+rows += [dict(rows[0], tag_name="mx-node-20991231", prerelease=True),
+         dict(rows[0], tag_name="mx-node-20991230", draft=True),
+         dict(rows[0], tag_name="mx-node-20991229", assets=[]),
+         dict(rows[0], tag_name="v2.0.0")]
+(path/"releases").write_text(json.dumps(rows))
+PY
+}
+initial=$(cut -d' ' -f1 "$app/.mx-release")
+date=${initial#mx-node-}
+before=$(pid)
+test -n "$before" && test "$before" != 0
+run --status
+releases "$date"
+run --auto
+test "$(pid)" = "$before"
+test "$(wc -l < "$fixture/requests")" -eq 1
+
+# A pre-marker install can opt in via bash -c, without restarting the node.
+run --disable-auto
+mv "$app/.mx-release" "$fixture/original"
+bash -c "$(cat upgrade.sh)" -- --enable-auto "${args[@]}"
+cmp "$fixture/original" "$app/.mx-release"
+test "$(pid)" = "$before"
+releases "$date.9" "$date.10" "$date"
+run --check | grep -F "$initial.10"
+test "$(pid)" = "$before"
+printf 'bad' >> "$fixture/kernel"
+if run --auto; then exit 1; fi
+cmp "$fixture/original" "$app/.mx-release"
+test "$(pid)" = "$before"
+cp "$app/proxy-node" "$fixture/kernel"
+run --auto
+test "$(cut -d' ' -f1 "$app/.mx-release")" = "$initial.10"
+after=$(pid)
+test "$after" != "$before"
+releases "$date.9"
+run --auto
+test "$(pid)" = "$after"
+if [[ ! -f /etc/alpine-release ]]; then
+    # A failed worker must roll back. Do not restart-loop on the same bad release.
+    releases "$date.11"
+    touch "$fixture/fail"
+    if run --auto; then exit 1; fi
+    systemctl is-active "$service"
+    test "$(cut -d' ' -f1 "$app/.mx-release")" = "$initial.10"
+    cmp "$app/mx_node.py" mx_node.py
+    restored=$(pid)
+    run --auto
+    test "$restored" = "$(pid)"
+fi
+stop
+n=$(wc -l < "$fixture/requests")
+run --auto
+test "$(wc -l < "$fixture/requests")" -eq "$n"
+run --disable-auto
+run --disable-auto
+if [[ -f /etc/alpine-release ]]; then
+    test ! -e "/etc/init.d/$unit"
+else
+    test ! -e "/etc/systemd/system/$unit.timer"
+fi
+echo 'MX automatic update checks passed'

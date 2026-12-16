@@ -28,4 +28,4 @@ test "$(stat -c %a /var/lib/$service)" = 700
 test "$(stat -c %a /etc/mx-websocket-node/ci.json)" = 640
 bash upgrade.sh --version mx-node-20261208 --instance ci
 flock -n /run/lock/mx-websocket-node-install.lock true
-rc-service "$service" stop
+bash tests/test_updates.sh ci
