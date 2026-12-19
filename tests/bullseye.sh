@@ -58,11 +58,19 @@ python3 -c 'import sys; assert sys.version_info[:2] == (3,9)'
 # Exercise the same user and import paths as the unit, and a future dependency upgrade.
 (
   cd "$app"
-  runuser -u mxnode -- .venv/bin/python -B -c '
-import sys, ssl, sqlite3, aiohttp, mx_node, machine
+  ca=$(sed -n 's/^Environment=SSL_CERT_FILE=//p' /etc/systemd/system/mx-websocket-node.service)
+  [[ $ca == /etc/ssl/certs/ca-certificates.crt ]]
+  runuser -u mxnode -- env SSL_CERT_FILE="$ca" .venv/bin/python -B -c '
+import sys, ssl, sqlite3, asyncio, aiohttp, mx_node, machine
 assert sys.version_info[:2] >= (3,10)
 assert sys.base_prefix.startswith("/opt/mx-websocket-node/.python-")
 assert ssl.create_default_context().get_ca_certs()
+async def check_tls():
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as client:
+        async with client.get("https://pypi.org/pypi/aiohttp/json") as response:
+            response.raise_for_status()
+            print("Verified HTTPS as mxnode:", response.status)
+asyncio.run(check_tls())
 print("MX runtime:", sys.version.split()[0], "aiohttp:", aiohttp.__version__)'
 )
 "$app/.venv/bin/python" -m venv "$fixture/replacement"

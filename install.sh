@@ -344,6 +344,7 @@ select_python() {
 
 install -d -m 0755 "$install_dir"
 node_python=python3
+python_ca=
 if (( alpine )); then
   if ! id mxnode >/dev/null 2>&1; then
     grep -q '^mxnode:' /etc/group || addgroup -S mxnode
@@ -351,6 +352,19 @@ if (( alpine )); then
   fi
 else
   select_python
+  if [[ $node_python == "$install_dir"/.python-*/bin/python3 ]]; then
+    # The standalone OpenSSL build does not always discover distro trust stores.
+    # Pick a system CA file before aiohttp creates its default TLS contexts.
+    for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
+                  /etc/ssl/cert.pem /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem; do
+      if [[ -s $bundle ]] && SSL_CERT_FILE="$bundle" "$node_python" -I -c \
+          'import ssl, sys; sys.exit(not ssl.create_default_context().get_ca_certs())'; then
+        python_ca=$bundle
+        break
+      fi
+    done
+    [[ -n $python_ca ]] || fail '独立 Python 无法加载系统 CA 证书，请检查 ca-certificates 后重试。'
+  fi
   getent passwd mxnode >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mxnode
 fi
 install -d -m 0750 -o root -g mxnode "$config_dir"
@@ -375,6 +389,7 @@ done
     mv -- "$install_dir/.venv" "$previous/venv"
     echo "已保留旧 Python 环境：$previous/venv"
   fi
+  if [[ -n $python_ca ]]; then export SSL_CERT_FILE="$python_ca"; fi
   "$node_python" -I -m venv "$install_dir/.venv" ||
     fail "无法创建 Python 虚拟环境，请检查 $node_python 的 venv 和 ensurepip。"
   "$install_dir/.venv/bin/python" -I -m pip install -r "$install_dir/requirements.txt"
@@ -457,6 +472,9 @@ sed -e "s|StateDirectory=mx-websocket-node$|StateDirectory=$state_name|" \
     -e "s|/opt/mx-websocket-node|$install_dir|g" \
     -e "s|/etc/mx-websocket-node/config.json|$config_file|g" \
     "$source_dir/mx-websocket-node.service" > "$scratch/service"
+if [[ -n $python_ca ]]; then
+  sed -i "/^\\[Service\\]$/a Environment=SSL_CERT_FILE=$python_ca" "$scratch/service"
+fi
 install -m 0644 "$scratch/service" "$unit_file"
 install -m 0640 -o root -g mxnode "$scratch/config.json" "$config_file"
 systemctl daemon-reload
