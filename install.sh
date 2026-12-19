@@ -126,6 +126,7 @@ scratch=$(mktemp -d)
 openrc_install=0
 cutover=0
 legacy_enabled=0
+runtime_stage=
 cleanup() {
   local status=$?
   trap - EXIT
@@ -148,6 +149,7 @@ cleanup() {
       echo '旧服务恢复失败，请检查 journalctl -u xboard-node。' >&2
     fi
   fi
+  if [[ -n $runtime_stage ]]; then rm -rf -- "$runtime_stage"; fi
   rm -rf -- "$scratch"
   exit "$status"
 }
@@ -287,26 +289,70 @@ if (expected is None or len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
     sys.exit("proxy-node 文件无效，或架构与本机不匹配。")
 PY
 
+# A system Python may be enough for the stdlib-only bootstrap but not aiohttp.
+usable_python() {
+  "$1" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1 &&
+    "$1" -I -c 'import ensurepip, sqlite3, ssl, venv' >/dev/null 2>&1 &&
+    "$1" -I -m ensurepip --version >/dev/null 2>&1
+}
+
+select_python() {
+  local candidate arch digest archive url runtime
+  for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+    if command -v "$candidate" >/dev/null && usable_python "$candidate"; then
+      node_python=$(command -v "$candidate")
+      return
+    fi
+  done
+
+  # Use an instance-local CPython on older/minimal glibc hosts. Do not touch APT
+  # or replace /usr/bin/python3. Keep the base outside the updatable venv.
+  getconf GNU_LIBC_VERSION >/dev/null 2>&1 ||
+    fail '独立 Python 需要 glibc。请先安装带 venv 的 Python 3.10 或更高版本。'
+  for candidate in curl tar gzip sha256sum; do
+    command -v "$candidate" >/dev/null || fail "下载独立 Python 需要 $candidate。"
+  done
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) digest=ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7 ;;
+    aarch64) digest=6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d ;;
+    *) fail "不支持此架构的独立 Python：$arch" ;;
+  esac
+  runtime="$install_dir/.python-3.13.18-20261215-$arch"
+  node_python="$runtime/bin/python3"
+  if [[ -d $runtime && ! -L $runtime ]] && usable_python "$node_python"; then
+    echo '复用本实例的独立 Python 3.13.18。'
+    return
+  fi
+  [[ ! -e $runtime && ! -L $runtime ]] || fail "独立 Python 目录异常，已保留原目录：$runtime"
+  archive="$scratch/python.tar.gz"
+  url="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-$arch-unknown-linux-gnu-install_only_stripped.tar.gz"
+  echo "本机缺少带 venv 的 Python 3.10+，正在下载 MX 专用 Python 3.13.18（$arch）..."
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
+    --connect-timeout 12 --max-time 300 -o "$archive" -- "$url" ||
+    fail '独立 Python 下载失败。请检查 GitHub Releases 网络，或预装带 venv 的 Python 3.10+ 后重试。'
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status ||
+    fail '独立 Python SHA-256 校验失败，已停止安装。'
+  runtime_stage=$(mktemp -d "$install_dir/.python-stage.XXXXXXXX")
+  (umask 022; tar --no-same-owner --no-same-permissions -xzf "$archive" --strip-components=1 -C "$runtime_stage")
+  chmod 0755 "$runtime_stage"
+  usable_python "$runtime_stage/bin/python3" ||
+    fail '独立 Python 无法运行，请检查系统兼容性及 /opt 的执行权限。'
+  mv -T -- "$runtime_stage" "$runtime"
+  runtime_stage=
+}
+
+install -d -m 0755 "$install_dir"
+node_python=python3
 if (( alpine )); then
   if ! id mxnode >/dev/null 2>&1; then
     grep -q '^mxnode:' /etc/group || addgroup -S mxnode
     adduser -S -D -H -s /sbin/nologin -G mxnode mxnode
   fi
 else
-  # Debian and Ubuntu package ensurepip separately from the Python interpreter.
-  if ! python3 -c "import ensurepip" >/dev/null 2>&1; then
-    if command -v apt-get >/dev/null && [[ /usr/bin/python3 -ef $(command -v python3) ]]; then
-      echo "正在安装 Python 虚拟环境依赖（python3-venv）..."
-      apt-get update
-      DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv
-    fi
-    python3 -c "import ensurepip" >/dev/null 2>&1 ||
-      fail "当前 Python 缺少 ensurepip。请安装与 python3 对应的 venv 软件包，再运行安装命令。"
-  fi
-
+  select_python
   getent passwd mxnode >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin mxnode
 fi
-install -d -m 0755 "$install_dir"
 install -d -m 0750 -o root -g mxnode "$config_dir"
 install -m 0755 -- "$binary" "$install_dir/proxy-node"
 for file in mx_node.py machine.py requirements.txt node_config.defaults.json; do
@@ -321,9 +367,18 @@ done
     "$install_dir/.venv/bin/python" -c 'import aiohttp'
     exit 0
   fi
-  python3 -m venv "$install_dir/.venv" ||
-    fail "无法创建 Python 虚拟环境。请确认此 Python 的 venv 和 ensurepip 可用后重新运行。"
-  "$install_dir/.venv/bin/pip" install -r "$install_dir/requirements.txt"
+  # A previously interrupted install may have left venv links to Python 3.9.
+  # venv does not replace every existing symlink when the interpreter changes.
+  if [[ -e $install_dir/.venv || -L $install_dir/.venv ]] &&
+     [[ ! $install_dir/.venv/bin/python -ef $node_python ]]; then
+    previous=$(mktemp -d "$install_dir/.previous-venv.XXXXXXXX")
+    mv -- "$install_dir/.venv" "$previous/venv"
+    echo "已保留旧 Python 环境：$previous/venv"
+  fi
+  "$node_python" -I -m venv "$install_dir/.venv" ||
+    fail "无法创建 Python 虚拟环境，请检查 $node_python 的 venv 和 ensurepip。"
+  "$install_dir/.venv/bin/python" -I -m pip install -r "$install_dir/requirements.txt"
+  "$install_dir/.venv/bin/python" -I -c 'import aiohttp, sqlite3, ssl'
 )
 # Repair directories left by an earlier installation using a restrictive umask.
 chmod -R go+rX -- "$install_dir/.venv"

@@ -21,9 +21,19 @@ A、B 使用同一个安装脚本。单个面板在一台机器上管理多个�
 ## 安装前检查
 
 - **面板**使用已集成流量回执支持的 [Furina-Lee/Xboard 镜像](https://github.com/Furina-Lee/Xboard#docker-镜像)，确认已执行 `node_traffic_reports` 数据库迁移。WebSocket 为可选实时通道。启用时，反代应支持 `/ws` 升级；只用 HTTPS 时，节点也能同步配置并上报流量，无需对公网开放 `8076`。自编译旧版面板时，可先检查并应用 [面板补丁](xboard-panel.patch)，再重建面板并重启 WebSocket worker。补丁基于 Xboard 提交 `64b5e15`。
-- **节点机**使用 Alpine Linux + OpenRC 或 systemd 发行版。systemd 系统需要 Python 3.10+、`venv` 和 curl。安装时需要 root，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。Debian/Ubuntu 使用系统 Python 且缺少 `ensurepip` 时，脚本会通过 apt 安装 `python3-venv`；其他环境请预先安装对应的 venv 依赖。
+- **节点机**使用 Alpine Linux + OpenRC 或 systemd 发行版。需要 root 权限、Python 3 和 curl，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。节点服务需要 Python 3.10 或更高版本。安装器可在旧版 Debian 的 Python 3.9 上完成引导，下面说明了运行环境的选择方式。
 - **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。找不到本地内核时，安装器根据 `uname -m` 自动下载并校验 SHA-256。`x86_64` 使用 [Linux amd64 20261216](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261216)，`aarch64` 继续使用 [Linux arm64 20261208](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261208)。所有来源都会检查 ELF 架构。
 - **迁移**先备份旧配置，确认绑定端口及维护窗口。若旧 `xboard-node.service` 或 `proxy-node.service` 仍在运行，安装器会退出。停用旧服务会影响它管理的节点。已有本服务配置时，安装器会退出并保留配置。
+
+## Debian 11 及其他 systemd 主机
+
+安装器优先使用本机带 `venv`、`ensurepip`、`sqlite3` 和 `ssl` 的 Python 3.10+。如果默认的 `python3` 不满足要求，会继续查找已安装的其他兼容版本。
+
+在 glibc 的 x86_64 和 aarch64 主机上，如果没有合适的解释器，安装器会下载 [Astral 的独立 CPython 3.13.18](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215)，核对固定的 SHA-256 后解压至该实例安装目录。需要 `getconf`、`tar`、`gzip` 和 `sha256sum`。不会运行 APT、修改系统软件源或替换系统 Python。请保留安装目录中的 `.python-*`，当前虚拟环境和后续依赖升级都要用到它。此解释器版本由安装器固定，不随 MX 内核自动更新。
+
+如果旧安装命令在安装 `python3-venv` 时出现 404，可从面板重新复制默认安装命令执行。此阶段尚未写入服务配置。无需更改软件源、重置机器凭据或指定新实例名。机器认证通过但显示 0 个节点时，普通安装仍可继续，随后在面板绑定并启用节点。旧服务迁移仍要求至少有一个已启用的节点。
+
+[Debian 11 的官方长期支持](https://www.debian.org/releases/bullseye/)已于 2026 年 8 月 31 日结束。独立解释器仅解决节点依赖，建议安排系统升级。
 
 ## Alpine Linux（OpenRC）
 

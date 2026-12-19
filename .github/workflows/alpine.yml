@@ -3,6 +3,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  bullseye:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Debian 11 Python 3.9 fallback without APT
+        run: |
+          docker run --rm -e MX_DISPOSABLE_TEST=1 -v "$PWD:/src:ro" -w /src \
+            python:3.9-bullseye@sha256:3dcaf39bbe2d6d8031a4a7ce68a20f2d494419aca18ec064f9e82e146e97a0ed \
+            bash tests/bullseye.sh
   systemd:
     runs-on: ubuntu-latest
     steps:
