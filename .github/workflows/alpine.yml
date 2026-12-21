@@ -15,18 +15,29 @@ jobs:
             python:3.9-bullseye@sha256:3dcaf39bbe2d6d8031a4a7ce68a20f2d494419aca18ec064f9e82e146e97a0ed \
             bash tests/bullseye.sh
   systemd:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+            tcp_digest: f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            tcp_digest: 3f72405e101d9c1b288fdac76771cfdfde72934624a10507e86a4012db65cad6
+    runs-on: ${{ matrix.runner }}
+    name: systemd and MX listeners (${{ matrix.arch }})
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: sudo bash tests/systemd.sh
-      - name: Prepare installed amd64 kernel and TCP compatibility build
+      - name: Prepare installed kernel and TCP compatibility build
         run: |
           mkdir smoke
           cp /opt/mx-websocket-node/proxy-node smoke/candidate
-          curl -fsSL --retry 2 https://github.com/Furina-Lee/MX-WebSocket-Node/releases/download/mx-node-20261208/mx-proxy-node-linux-amd64 > smoke/old
-          echo "f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0  smoke/old" | sha256sum -c -
+          curl -fsSL --retry 2 https://github.com/Furina-Lee/MX-WebSocket-Node/releases/download/mx-node-20261208/mx-proxy-node-linux-${{ matrix.arch }} > smoke/old
+          echo "${{ matrix.tcp_digest }}  smoke/old" | sha256sum -c -
           chmod 755 smoke/old
       - name: Run isolated node startup and live migration tests
         run: |
@@ -45,7 +56,11 @@ jobs:
               mx-check python -B core_smoke.py
           done
   alpine:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:

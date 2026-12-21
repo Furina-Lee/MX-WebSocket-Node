@@ -1,10 +1,10 @@
-"""Exercise released Linux amd64 binaries in an isolated network namespace."""
+"""Exercise released Linux amd64 and arm64 binaries in an isolated network namespace."""
 import asyncio
 import json
 import logging
 import os
 from pathlib import Path
-import sys
+import platform
 import tempfile
 
 from aiohttp import web
@@ -42,6 +42,9 @@ def listener(port):
 
 
 async def test(root):
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    assert mx_node.TCP_COMPAT_ARCH[mx_node.kernel_digest(Path("candidate"))] == arch
+    assert mx_node.kernel_digest(Path("old")) == mx_node.TCP_SHA256[arch]
     profiles = {1: settings(24443, "mc1"), 2: settings(24444, "tcp")}
     seen = set()
 
@@ -101,7 +104,7 @@ async def test(root):
             await verify(2, "proxy-node-20261208")
         await asyncio.sleep(1)
         await verify(1, "candidate")
-        assert (root / "requests").read_text().splitlines() == ["download"]
+        assert (root / "requests").read_text().splitlines() == [mx_node.TCP_URL + arch]
     finally:
         for task in tasks:
             task.cancel()
@@ -115,7 +118,7 @@ if __name__ == "__main__":
         root = Path(tmp)
         # Supply the previous release offline. Never contact a real panel.
         curl = root / "curl"
-        curl.write_text('#!/bin/sh\nset -eu\necho download >> "' + tmp + '/requests"\n'
+        curl.write_text('#!/bin/sh\nset -eu\nfor url do :; done\necho "$url" >> "' + tmp + '/requests"\n'
                         'while [ "$1" != "-o" ]; do shift; done\ncp /src/old "$2"\n')
         curl.chmod(0o700)
         os.environ["PATH"] = tmp + ":" + os.environ["PATH"]

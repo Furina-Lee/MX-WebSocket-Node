@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Disposable runners only. Deliver release fixtures over a local curl stub.
 set -euo pipefail
+case "$(uname -m)" in
+    x86_64) arch=amd64; other_arch=arm64 ;;
+    aarch64) arch=arm64; other_arch=amd64 ;;
+    *) echo "Unsupported test architecture: $(uname -m)" >&2; exit 1 ;;
+esac
 instance=${1:-}
 args=()
 app=/opt/mx-websocket-node
@@ -43,10 +48,12 @@ fixture=$(mktemp -d)
 export PATH="$fixture:$PATH"
 cp mx_node.py machine.py requirements.txt "$fixture/"
 cp "$app/proxy-node" "$fixture/kernel"
-sha256sum "$fixture/kernel" | cut -d' ' -f1 > "$fixture/digest"
+digest=$(sha256sum "$fixture/kernel" | cut -d' ' -f1)
+printf '%s  mx-proxy-node-linux-%s\n' "$digest" "$arch" > "$fixture/SHA256SUMS"
 cat > "$fixture/curl" <<'EOF'
 #!/bin/sh
 set -eu
+read -r digest kernel < "$fixture/SHA256SUMS"
 for url do :; done
 echo "$url" >> "$fixture/requests"
 case "$url" in
@@ -64,8 +71,8 @@ for name in ("mx_node.py", "machine.py", "requirements.txt"):
 print(json.dumps({"tree": entries}))
 PY
         ;;
-    */SHA256SUMS) echo "$(cat "$fixture/digest")  mx-proxy-node-linux-amd64" ;;
-    */mx-proxy-node-linux-amd64) cat "$fixture/kernel" ;;
+    */SHA256SUMS) cat "$fixture/SHA256SUMS" ;;
+    */"$kernel") cat "$fixture/kernel" ;;
     */machine.py|*/requirements.txt) cat "$fixture/${url##*/}"
         if test -e "$fixture/wrong_source"; then echo '# unexpected change'; fi ;;
     */mx_node.py)
@@ -75,17 +82,19 @@ esac
 EOF
 chmod +x "$fixture/curl"
 releases() {
-    python3 - "$fixture" "$@" <<'PY'
+    python3 - "$fixture" "$other_arch" "$@" <<'PY'
 import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
-digest = "sha256:" + (path / "digest").read_text().strip()
-assets = [{"name":"mx-proxy-node-linux-amd64", "digest":digest, "state":"uploaded"},
+digest, kernel = (path / "SHA256SUMS").read_text().split()
+assets = [{"name":kernel, "digest":"sha256:" + digest, "state":"uploaded"},
           {"name":"SHA256SUMS", "state":"uploaded"}]
+other_assets = [dict(assets[0], name="mx-proxy-node-linux-" + sys.argv[2]), assets[1]]
 rows = [{"tag_name": "mx-node-" + v, "draft":False, "prerelease":False, "assets":assets}
-        for v in sys.argv[2:]]
+        for v in sys.argv[3:]]
 rows += [dict(rows[0], tag_name="mx-node-20991231", prerelease=True),
          dict(rows[0], tag_name="mx-node-20991230", draft=True),
          dict(rows[0], tag_name="mx-node-20991229", assets=[]),
+         dict(rows[0], tag_name="mx-node-20991228", assets=other_assets),
          dict(rows[0], tag_name="v2.0.0")]
 (path/"releases").write_text(json.dumps(rows))
 PY
@@ -116,8 +125,10 @@ else
     systemctl daemon-reload
     systemctl start "$unit.service"
 fi
+# The newer release for the other architecture must not trigger a download.
 test "$(pid)" = "$before"
 test "$(wc -l < "$fixture/requests")" -eq 1
+test "$(cut -d' ' -f1 "$app/.mx-release")" = "$initial"
 
 # A pre-marker install can opt in via bash -c, without restarting the node.
 run --disable-auto

@@ -335,38 +335,46 @@ async def reject_redirect(session, context, params):
     raise ClientError("panel redirects are disabled")
 
 
-# The 20261216 amd64 build rejects plain MX TCP (exit 23). Scope this
-# compatibility path to exactly that build, including during live switches.
-MX_20261216 = "06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203"
-TCP_SHA256 = "f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0"
+# Only these exact builds reject plain MX TCP (exit 23). The digest identifies
+# the required architecture even when the worker runs under emulation.
+TCP_COMPAT_ARCH = {
+    "06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203": "amd64",  # 20261216
+    "dfed4ddc0d65debfb297b1b16e2a8be90ba1a42c4600b6d60d88f42e4f3dcf53": "amd64",  # 20261221
+    "d74a10433e4012f721c2272ad282dc2e52f31d37c000ecda01e596f080239607": "arm64",  # 20261221
+}
+TCP_SHA256 = {
+    "amd64": "f234551583bd56e84f874997252885eb16282fec739fc6bb21f161a00bee42b0",
+    "arm64": "3f72405e101d9c1b288fdac76771cfdfde72934624a10507e86a4012db65cad6",
+}
 TCP_URL = ("https://github.com/Furina-Lee/MX-WebSocket-Node/releases/download/"
-           "mx-node-20261208/mx-proxy-node-linux-amd64")
+           "mx-node-20261208/mx-proxy-node-linux-")
 tcp_lock = asyncio.Lock()
 
 
-def matches_kernel(path, digest):
+def kernel_digest(path):
     if path.is_symlink() or not path.is_file():
-        return False
+        return None
     with path.open("rb") as f:
         sha = hashlib.sha256()
         for chunk in iter(lambda: f.read(262144), b""):
             sha.update(chunk)
-        return sha.hexdigest() == digest
+        return sha.hexdigest()
 
 
-def tcp_kernel(directory):
+def tcp_kernel(directory, arch):
+    digest = TCP_SHA256[arch]
     # Existing updaters install only the primary kernel. Cache one verified
     # copy per instance, with no panel credentials in the download process.
     cached = directory / "proxy-node-20261208"
-    if matches_kernel(cached, TCP_SHA256) and os.access(cached, os.X_OK):
+    if kernel_digest(cached) == digest and os.access(cached, os.X_OK):
         return cached
     LOG.info("Downloading MX TCP compatibility kernel 20261208")
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         candidate = Path(tmp) / "proxy-node"
         subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
                         "--connect-timeout", "10", "--max-time", "45", "--max-filesize", "8388608",
-                        "-o", str(candidate), "--", TCP_URL], check=True, timeout=50)
-        if not matches_kernel(candidate, TCP_SHA256):
+                        "-o", str(candidate), "--", TCP_URL + arch], check=True, timeout=50)
+        if kernel_digest(candidate) != digest:
             raise ValueError("MX TCP kernel digest mismatch")
         candidate.chmod(0o700)
         candidate.replace(cached)
@@ -380,11 +388,11 @@ async def run_worker(bridge, executable, config_file, state_dir, env):
         binary = executable
         if bridge.node_type == "mx" and bridge.network == "tcp":
             if compatibility is None:
-                compatibility = await asyncio.to_thread(matches_kernel, executable, MX_20261216)
+                compatibility = TCP_COMPAT_ARCH.get(await asyncio.to_thread(kernel_digest, executable), "")
             if compatibility:
                 directory = state_dir.parent if bridge.options.get("machine_id") else state_dir
                 async with tcp_lock:
-                    binary = await asyncio.to_thread(tcp_kernel, directory)
+                    binary = await asyncio.to_thread(tcp_kernel, directory, compatibility)
                 if bridge.restart_worker.is_set():
                     continue
                 LOG.info("Node %s using MX TCP compatibility kernel 20261208", bridge.node_id)
@@ -399,7 +407,7 @@ async def run_worker(bridge, executable, config_file, state_dir, env):
                 # the worker itself. Retry just once for a known TCP mismatch.
                 if (exited.result() == 23 and bridge.node_type == "mx" and bridge.network == "tcp"
                         and binary == executable and compatibility is None):
-                    compatibility = await asyncio.to_thread(matches_kernel, executable, MX_20261216)
+                    compatibility = TCP_COMPAT_ARCH.get(await asyncio.to_thread(kernel_digest, executable), "")
                     if compatibility:
                         continue
                 return exited.result()
@@ -496,4 +504,3 @@ if __name__ == "__main__":
     except Exception as error:
         LOG.error("Node startup failed (%s)", type(error).__name__)
         sys.exit(1)
-

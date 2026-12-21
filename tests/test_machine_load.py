@@ -1,6 +1,7 @@
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,7 @@ class MachineLoadTest(unittest.IsolatedAsyncioTestCase):
                 machine.base = f"http://127.0.0.1:{port}"
                 with (
                     patch("machine.LOAD_REPORT_INTERVAL", 0.02),
+                    patch("machine.shutil.disk_usage", return_value=SimpleNamespace(total=8192, used=2048)),
                     patch("machine.read_load_counters", side_effect=[previous, current, following]),
                     patch("machine.build_load_report", side_effect=lambda *args: build_load_report(*args, proc=proc)),
                 ):
@@ -76,4 +78,4 @@ class MachineLoadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reports[1]["mem"], {"total": 8192000, "used": 6144000})
         self.assertEqual(reports[1]["swap"], {"total": 102400, "used": 25600})
         self.assertEqual(reports[1]["net"], {"in_speed": 250.0, "out_speed": 50.0})
-        self.assertGreater(reports[1]["disk"]["total"], 0)
+        self.assertEqual(reports[1]["disk"], {"total": 8192, "used": 2048})

@@ -2,11 +2,19 @@
 
 面向 Xboard 的独立 Linux 节点端。原版 `proxy-node` 接收客户端连接，节点端负责从面板获取配置和上报流量。支持 Linux amd64 和 arm64。其他代理协议应先在测试节点验证面板配置与原版二进制兼容。
 
-## 20261216 内核兼容性
+## 20261221 内核兼容性
 
-- Linux amd64 已在 Alpine 和 Debian 上验证 MX 的 MC1、MundoRDP、WebSocket 和 XHTTP 启动监听，未覆盖客户端端到端传输与计费。
-- MX 普通 TCP 在这版内核中会以状态码 23 退出。节点端只对该构建的 SHA-256 启用兼容处理，按需从本仓库下载 20261208 的 Linux amd64 内核，校验后以 `proxy-node-20261208` 缓存在实例状态目录。请确保首次可访问 GitHub Releases，且状态目录允许执行文件。切回上述四种传输时自动使用新版内核。同机其他节点不受切换影响。
-- gRPC 和 HTTPUpgrade 在两版内核的 MX 测试配置下均未能启动。OpenBSD amd64 仅提供手动替换文件，Linux 安装器及自动更新器不适用于 OpenBSD。
+本次[内核发布](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261221)包含五个可执行文件和一份 `SHA256SUMS`。更新前请确认架构，使用对应平台的文件。
+
+| 系统 | 架构 | 更新方式 |
+| --- | --- | --- |
+| Linux | amd64、arm64 | 安装脚本和自动更新均已支持 |
+| OpenBSD | amd64、arm64 | 手动替换对应的 `mx-proxy-node-openbsd-*`，已核对 ELF 格式和架构 |
+| Windows | amd64 | 手动替换 `mx-proxy-node-windows-amd64.exe`，已核对 PE 格式和架构 |
+
+- Linux 两种架构均在 Alpine 和 Debian 的隔离环境中验证了 MX 的 MC1、MundoRDP、WebSocket、XHTTP 监听和切换。测试使用模拟面板，未覆盖真实客户端端到端传输与计费。
+- Linux 新内核在 MX 普通 TCP 配置下会以状态码 23 退出。请同时升级内核和 `mx_node.py`。节点端按内核 SHA-256 识别本版的两个 Linux 构建及 20261216 amd64 构建，仅对普通 TCP 节点启用同架构的 20261208 兼容内核。首次使用时需能访问 GitHub Releases，下载校验后缓存在实例状态目录的 `proxy-node-20261208`，该目录需允许执行文件。切回其余四种已验证的传输后自动使用新内核。
+- 本版 Linux 内核在 MX 的 gRPC、HTTPUpgrade 测试配置中未启动成功。使用这两种传输的节点请先验证兼容性。OpenBSD 和 Windows 的文件未在对应系统试运行，Linux 安装器和自动更新器不适用于这两个系统。
 
 ## 选择部署方式
 
@@ -22,7 +30,7 @@ A、B 使用同一个安装脚本。单个面板在一台机器上管理多个�
 
 - **面板**使用已集成流量回执支持的 [Furina-Lee/Xboard 镜像](https://github.com/Furina-Lee/Xboard#docker-镜像)，确认已执行 `node_traffic_reports` 数据库迁移。WebSocket 为可选实时通道。启用时，反代应支持 `/ws` 升级；只用 HTTPS 时，节点也能同步配置并上报流量，无需对公网开放 `8076`。自编译旧版面板时，可先检查并应用 [面板补丁](xboard-panel.patch)，再重建面板并重启 WebSocket worker。补丁基于 Xboard 提交 `64b5e15`。
 - **节点机**使用 Alpine Linux + OpenRC 或 systemd 发行版。需要 root 权限、Python 3 和 curl，并能访问面板 HTTPS、GitHub Raw、GitHub Releases 和 Python 依赖源。节点服务需要 Python 3.10 或更高版本。安装器可在旧版 Debian 的 Python 3.9 上完成引导，下面说明了运行环境的选择方式。
-- **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。找不到本地内核时，安装器根据 `uname -m` 自动下载并校验 SHA-256。`x86_64` 使用 [Linux amd64 20261216](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261216)，`aarch64` 继续使用 [Linux arm64 20261208](https://github.com/Furina-Lee/MX-WebSocket-Node/releases/tag/mx-node-20261208)。所有来源都会检查 ELF 架构。
+- **MX 内核**可以自动下载。安装器优先使用 `--binary /绝对路径/proxy-node` 指定的文件，或按顺序查找当前目录的 `proxy-node`、`/opt/proxy-node/proxy-node`、`/usr/local/bin/mx-proxy-node`、`/usr/local/bin/proxy-node`。找不到本地内核时，安装器根据 `uname -m` 自动下载并校验 SHA-256。本版 `x86_64` 和 `aarch64` 分别使用 20261221 的 Linux amd64 和 arm64 构建。所有来源都会检查 ELF 架构。
 - **迁移**先备份旧配置，确认绑定端口及维护窗口。若旧 `xboard-node.service` 或 `proxy-node.service` 仍在运行，安装器会退出。停用旧服务会影响它管理的节点。已有本服务配置时，安装器会退出并保留配置。
 
 ## Debian 11 及其他 systemd 主机
