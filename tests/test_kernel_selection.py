@@ -16,8 +16,15 @@ class KernelSelectionTest(unittest.TestCase):
         self.assertEqual(sorted(arch for arch, _ in pins), ["amd64", "arm64"])
         for arch, digest in pins:
             self.assertEqual(mx_node.TCP_COMPAT_ARCH[digest], arch)
-        previous = "06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203"
-        self.assertEqual(mx_node.TCP_COMPAT_ARCH[previous], "amd64")
+
+    def test_previous_tcp_compatibility_builds_remain_recognized(self):
+        previous = {
+            "06af74828d641aa4a08fd9b253abee43ce562481d017d0e7232c003cff711203": "amd64",  # 20261216
+            "dfed4ddc0d65debfb297b1b16e2a8be90ba1a42c4600b6d60d88f42e4f3dcf53": "amd64",  # 20261221
+            "d74a10433e4012f721c2272ad282dc2e52f31d37c000ecda01e596f080239607": "arm64",  # 20261221
+        }
+        for digest, arch in previous.items():
+            self.assertEqual(mx_node.TCP_COMPAT_ARCH[digest], arch)
 
     def test_wrong_architecture_and_corruption_never_replace_a_cached_kernel(self):
         digests = {arch: hashlib.sha256(arch.encode()).hexdigest() for arch in ("amd64", "arm64")}

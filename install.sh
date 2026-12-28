@@ -251,14 +251,14 @@ fi
 if [[ -z $binary ]]; then
   command -v curl >/dev/null || fail '自动下载 MX 内核需要 curl，也可以用 --binary 指定本地文件。'
   # Pin the release and digest together so a changed asset cannot be installed.
-  kernel_release=mx-node-20261221
+  kernel_release=mx-node-20261228
   case "$(uname -m)" in
     x86_64)
       kernel_arch=amd64
-      kernel_sha256=dfed4ddc0d65debfb297b1b16e2a8be90ba1a42c4600b6d60d88f42e4f3dcf53 ;;
+      kernel_sha256=f145b1710245b47229d34136cd0921721e6fd1a4df2dc5e2b88168b98cd176f8 ;;
     aarch64)
       kernel_arch=arm64
-      kernel_sha256=d74a10433e4012f721c2272ad282dc2e52f31d37c000ecda01e596f080239607 ;;
+      kernel_sha256=6e442c2993ddd5da33e04a0c6c65ccb1c527755ab95d1ddfa12db9d4f317dd60 ;;
     *) fail '自动下载 MX 内核只支持 Linux amd64 和 arm64。' ;;
   esac
   binary="$scratch/proxy-node"
